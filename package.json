@@ -1,0 +1,52 @@
+{
+  "name": "spindle",
+  "productName": "Spindle",
+  "version": "0.1.0",
+  "author": "Chamith Lakshan",
+  "description": "Glassmorphic desktop vinyl & spatial lyric visualizer powered by Windows GSMTC, LyricsPlus, and LRCLIB",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:bridge": "dotnet publish bridge/GsmtcBridge.csproj -c Release -r win-x64 --self-contained false -o bridge/publish",
+    "dist": "npm run build:bridge && electron-builder --win"
+  },
+  "build": {
+    "appId": "com.spindle.app",
+    "productName": "Spindle",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "services/**/*",
+      "renderer/**/*",
+      "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "bridge/publish",
+        "to": "bridge"
+      }
+    ],
+    "win": {
+      "target": [
+        "portable",
+        "nsis"
+      ],
+      "icon": "assets/spindle-icon.png"
+    },
+    "portable": {
+      "artifactName": "Spindle-${version}-Portable.exe"
+    },
+    "nsis": {
+      "artifactName": "Spindle-Setup-${version}.exe",
+      "oneClick": true,
+      "perMachine": false
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  }
+}
