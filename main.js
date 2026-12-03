@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -6,9 +6,12 @@ const readline = require('readline');
 const { fetchLyrics, fetchHdArtwork } = require('./services/lrclib');
 
 let mainWindow = null;
+let companionWindow = null;
 let bridgeProc = null;
 let currentTrackKey = null;
 let cachedThumbnail = null;
+let lastMediaPayload = null;
+let lastHdArtUrl = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -41,19 +44,125 @@ function createWindow() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('fullscreen-changed', true);
     }
+    openCompanionWindow();
   });
 
   mainWindow.on('leave-full-screen', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('fullscreen-changed', false);
     }
+    closeCompanionWindow();
   });
 
   mainWindow.webContents.on('did-fail-load', (_e, code, desc) => {
     console.error('[Spindle] did-fail-load:', code, desc);
   });
 
+  mainWindow.on('closed', () => {
+    closeCompanionWindow();
+    mainWindow = null;
+  });
+
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+function pickDisplays() {
+  const displays = screen.getAllDisplays();
+  if (displays.length < 2) return null;
+
+  const sorted = [...displays].sort((a, b) => {
+    const areaA = a.bounds.width * a.bounds.height;
+    const areaB = b.bounds.width * b.bounds.height;
+    return areaB - areaA;
+  });
+
+  const mainDisplay = mainWindow
+    ? screen.getDisplayMatching(mainWindow.getBounds())
+    : sorted[0];
+
+  // Pick the other monitor (if 2+, pick the largest other or smaller monitor)
+  const secondary = sorted.find((d) => d.id !== mainDisplay.id);
+  if (!secondary) return null;
+
+  const describe = (d) => ({
+    id: d.id,
+    width: d.bounds.width,
+    height: d.bounds.height,
+    orientation: d.bounds.width >= d.bounds.height ? 'horizontal' : 'vertical',
+    area: d.bounds.width * d.bounds.height
+  });
+
+  return {
+    main: describe(mainDisplay),
+    secondary: describe(secondary),
+    secondaryDisplay: secondary
+  };
+}
+
+function openCompanionWindow() {
+  const info = pickDisplays();
+  if (!info) return;
+  console.log('[Spindle] Dual-monitor detected:', info.main, '-> Companion:', info.secondary);
+
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.show();
+    return;
+  }
+
+  const { x, y, width, height } = info.secondaryDisplay.bounds;
+  companionWindow = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    title: 'Spindle Companion',
+    icon: path.join(__dirname, 'assets', 'spindle-icon.png'),
+    frame: false,
+    resizable: false,
+    backgroundColor: '#05060a',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  companionWindow.once('ready-to-show', () => {
+    if (!companionWindow || companionWindow.isDestroyed()) return;
+    companionWindow.setBounds({ x, y, width, height });
+    companionWindow.setFullScreen(true);
+    companionWindow.show();
+    if (lastMediaPayload) {
+      companionWindow.webContents.send('media-update', lastMediaPayload);
+    }
+    if (lastHdArtUrl) {
+      companionWindow.webContents.send('hd-art-update', lastHdArtUrl);
+    }
+    companionWindow.webContents.send('display-info', info.secondary);
+  });
+
+  companionWindow.on('closed', () => {
+    companionWindow = null;
+  });
+
+  companionWindow.loadFile(path.join(__dirname, 'renderer', 'companion.html'));
+}
+
+function closeCompanionWindow() {
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.close();
+  }
+  companionWindow = null;
+}
+
+function broadcastToWindows(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.webContents.send(channel, payload);
+  }
 }
 
 function startBridge() {
@@ -86,7 +195,7 @@ function startBridge() {
     try {
       const data = JSON.parse(line);
       if (data.type === 'audio') {
-        mainWindow.webContents.send('audio-update', data);
+        broadcastToWindows('audio-update', data);
         return;
       }
 
@@ -96,19 +205,21 @@ function startBridge() {
         cachedThumbnail = data.thumbnail || null;
       }
 
-      mainWindow.webContents.send('media-update', data);
+      lastMediaPayload = data;
+      broadcastToWindows('media-update', data);
 
       const trackKey = data.active ? `${data.title}|${data.artist}|${data.album}` : null;
       if (trackKey !== currentTrackKey) {
         currentTrackKey = trackKey;
+        lastHdArtUrl = null;
         if (!trackKey) {
-          mainWindow.webContents.send('lyrics-update', {
+          broadcastToWindows('lyrics-update', {
             status: 'empty',
             synced: false,
             lines: []
           });
         } else {
-          mainWindow.webContents.send('lyrics-update', {
+          broadcastToWindows('lyrics-update', {
             status: 'loading',
             synced: false,
             lines: []
@@ -128,7 +239,8 @@ function startBridge() {
           if (currentTrackKey === trackKey && mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('lyrics-update', lyrics);
             if (hdArtUrl) {
-              mainWindow.webContents.send('hd-art-update', hdArtUrl);
+              lastHdArtUrl = hdArtUrl;
+              broadcastToWindows('hd-art-update', hdArtUrl);
             }
           }
         }
@@ -171,6 +283,9 @@ ipcMain.on('set-compact-mode', (_event, compact) => {
 ipcMain.on('set-fullscreen', (_event, flag) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setFullScreen(Boolean(flag));
+  }
+  if (!flag) {
+    closeCompanionWindow();
   }
 });
 

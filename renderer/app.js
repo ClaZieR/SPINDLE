@@ -29,6 +29,8 @@ const orbitCtx = orbitCanvas.getContext('2d');
 const orbitWordsLayer = document.getElementById('orbitWordsLayer');
 const kineticStage = document.getElementById('kineticStage');
 const kineticWordsLayer = document.getElementById('kineticWordsLayer');
+const chatStage = document.getElementById('chatStage');
+const chatThread = document.getElementById('chatThread');
 const warpCanvas = document.getElementById('warpCanvas');
 const warpCtx = warpCanvas.getContext('2d');
 const crateDock = document.getElementById('crateDock');
@@ -114,6 +116,18 @@ const FS_MODES = [
       <rect x="46" y="18" width="8" height="64" rx="4" fill="#ffffff"/>
       <rect x="60" y="30" width="8" height="40" rx="4" fill="#67e8f9"/>
       <rect x="74" y="40" width="8" height="20" rx="4" fill="rgba(255,255,255,0.45)"/>
+    </svg>`
+  },
+  {
+    id: 'chat',
+    label: 'iMessage',
+    labelBg: 'linear-gradient(135deg, #0a84ff, #38bdf8)',
+    artSvg: `<svg viewBox="0 0 100 100">
+      <defs><linearGradient id="g4" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient></defs>
+      <rect width="100" height="100" fill="url(#g4)"/>
+      <rect x="14" y="24" width="52" height="20" rx="10" fill="rgba(255,255,255,0.22)"/>
+      <rect x="32" y="52" width="54" height="22" rx="11" fill="#0a84ff"/>
+      <circle cx="46" cy="63" r="2.2" fill="#fff"/><circle cx="54" cy="63" r="2.2" fill="#fff"/><circle cx="62" cy="63" r="2.2" fill="#fff"/>
     </svg>`
   }
 ];
@@ -301,6 +315,7 @@ function setFsMode(modeId) {
   glassShell.dataset.fsMode = currentFsMode;
   clearOrbitStage();
   clearKineticStage();
+  clearChatStage();
   Array.from(crateList.children).forEach((el) => {
     el.classList.toggle('active', el.dataset.mode === modeId);
   });
@@ -673,6 +688,109 @@ function updateKineticStage(positionMs) {
   }
 }
 
+// =========================================================
+// MODE 4: IMESSAGE CHAT BUBBLE LYRICS
+// =========================================================
+const MAX_CHAT_BUBBLES = 3;
+let chatBubbles = new Map(); // lineIdx -> { el, wordCount }
+let lastChatKey = '';
+
+function clearChatStage() {
+  chatThread.innerHTML = '';
+  chatBubbles.clear();
+  lastChatKey = '';
+}
+
+function updateChatStage(positionMs) {
+  if (!currentLyrics.lines || !currentLyrics.lines.length) {
+    clearChatStage();
+    return;
+  }
+
+  const lineIdx = lastActiveLineIndex >= 0 ? lastActiveLineIndex : 0;
+  const words = getLineWordsWithTiming(lineIdx);
+  if (!words.length) return;
+
+  let wordIdx = 0;
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].timeMs <= positionMs + 60) {
+      wordIdx = i;
+    } else {
+      break;
+    }
+  }
+
+  const key = `${lineIdx}:${wordIdx}`;
+  if (key === lastChatKey) return;
+  lastChatKey = key;
+
+  const minLine = Math.max(0, lineIdx - (MAX_CHAT_BUBBLES - 1));
+
+  // Remove old bubbles above the window
+  for (const [lIdx, item] of chatBubbles.entries()) {
+    if (lIdx < minLine || lIdx > lineIdx) {
+      item.el.remove();
+      chatBubbles.delete(lIdx);
+    }
+  }
+
+  // Ensure bubbles in [minLine .. lineIdx] exist
+  for (let l = minLine; l <= lineIdx; l++) {
+    const isCurrent = l === lineIdx;
+    const isBlue = l % 3 === 2; // Mostly grey received, every 3rd line blue sent
+    let item = chatBubbles.get(l);
+
+    if (!item) {
+      const el = document.createElement('div');
+      el.className = `chat-bubble ${isBlue ? 'blue' : 'grey'}`;
+      chatThread.appendChild(el);
+      item = { el, wordCount: 0 };
+      chatBubbles.set(l, item);
+    }
+
+    item.el.classList.toggle('active', isCurrent);
+    item.el.classList.toggle('past', !isCurrent);
+
+    const lineWords = getLineWordsWithTiming(l);
+    const targetCount = isCurrent ? wordIdx + 1 : lineWords.length;
+
+    if (item.wordCount !== targetCount) {
+      if (item.wordCount > targetCount) {
+        item.el.innerHTML = '';
+        item.wordCount = 0;
+      }
+
+      // Remove .newest/.neighbor-jolt from previous words without rebuilding existing spans
+      const existing = Array.from(item.el.children);
+      existing.forEach((ch) => {
+        ch.classList.remove('newest');
+        ch.classList.remove('neighbor-jolt');
+      });
+
+      // Jolt the immediate previous neighbor word as the new word expands
+      if (isCurrent && existing.length > 0 && item.wordCount < targetCount) {
+        const prevWord = existing[existing.length - 1];
+        void prevWord.offsetWidth;
+        prevWord.classList.add('neighbor-jolt');
+      }
+
+      for (let w = item.wordCount; w < targetCount; w++) {
+        const span = document.createElement('span');
+        span.className = `chat-word${isCurrent && w === targetCount - 1 ? ' newest' : ''}`;
+        span.textContent = lineWords[w].text;
+        item.el.appendChild(span);
+      }
+      item.wordCount = targetCount;
+
+      if (isCurrent) {
+        item.el.classList.remove('word-jump');
+        void item.el.offsetWidth;
+        item.el.classList.add('word-jump');
+      }
+    }
+  }
+}
+
 function updateFullscreenVisuals(positionMs) {
   if (!isFullscreen) return;
   if (currentFsMode === 'constellation') {
@@ -681,6 +799,8 @@ function updateFullscreenVisuals(positionMs) {
     updateOrbitStage(positionMs);
   } else if (currentFsMode === 'kinetic') {
     updateKineticStage(positionMs);
+  } else if (currentFsMode === 'chat') {
+    updateChatStage(positionMs);
   }
 }
 
@@ -888,6 +1008,7 @@ function renderLyricsList(lyricsState) {
   lastActiveLineIndex = -1;
   clearOrbitStage();
   clearKineticStage();
+  clearChatStage();
   rebuildGlobalWordsCache();
   lyricsList.innerHTML = '';
   clearConstellation();
@@ -1117,33 +1238,41 @@ if (gl) {
         finalAlpha = 1.0;
       }
 
-      // 2. Color-matched back-and-forth perimeter border glow
+      // Sweeping back-and-forth wavy neon arc (part of perimeter lit, part dark, reacts to sound)
       float minDim = min(u_res.x, u_res.y);
       float dx = min(uv.x, 1.0 - uv.x) * (u_res.x / minDim);
       float dy = min(uv.y, 1.0 - uv.y) * (u_res.y / minDim);
-      float edgeDist = min(dx, dy);
-
       float angle = atan(uv.y - 0.5, uv.x - 0.5) / (2.0 * PI) + 0.5;
-      float arcCenter = fract(u_time * 0.045 + sin(u_time * 0.55) * 0.14 + u_voice * 0.08);
-      float halfSpan = 0.24 + energy * 0.18 + sin(u_time * 0.9) * 0.04;
+
+      // Subtle organic audio-reactive bumps/waves along the neon border
+      float bump = (sin(angle * 2.0 * PI * 10.0 - u_time * 3.2) * 0.55
+                  + cos(angle * 2.0 * PI * 17.0 + u_time * 2.4) * 0.45)
+                  * (0.0018 + energy * 0.0045);
+      float edgeDist = max(0.0, min(dx, dy) + bump);
+
+      // Arc center sweeps back & forth; span expands & contracts with bass/voice
+      float arcCenter = fract(0.18 + sin(u_time * 0.55) * 0.28 + u_time * 0.03 + u_voice * 0.08);
+      float halfSpan = 0.22 + energy * 0.22 + sin(u_time * 0.95) * 0.05;
       float ad = circDist(angle, arcCenter);
-      float arcMask = smoothstep(halfSpan + 0.09, halfSpan - 0.06, ad);
+      float arcMask = smoothstep(halfSpan + 0.08, halfSpan - 0.05, ad);
 
-      float core = exp(-edgeDist / mix(0.0055, 0.0032, u_fullscreen));
-      float bloom = exp(-edgeDist / (mix(0.042, 0.028, u_fullscreen) + energy * 0.022));
+      float core = smoothstep(mix(0.015, 0.0085, u_fullscreen), 0.0, edgeDist);
+      float halo = exp(-edgeDist / (mix(0.052, 0.034, u_fullscreen) + energy * 0.02));
 
-      vec3 accent2 = clamp(u_accent.gbr * 0.85 + vec3(0.18, 0.1, 0.28), 0.0, 1.0);
-      float colorMix = 0.5 + 0.5 * sin((angle - arcCenter) * 2.0 * PI + u_time * 0.6);
-      vec3 glowCol = mix(u_accent, accent2, colorMix * 0.65);
+      // Pure vivid neon hue (suppress grey floor so it pops even on bright covers)
+      float minC = min(u_accent.r, min(u_accent.g, u_accent.b));
+      vec3 pureHue = max(u_accent - vec3(minC * 0.78), vec3(0.02));
+      float maxC = max(pureHue.r, max(pureHue.g, pureHue.b));
+      vec3 neonAccent = clamp(pureHue / max(0.12, maxC), 0.0, 1.0);
 
-      vec3 borderCol = glowCol * bloom * (0.65 + energy * 0.55) + vec3(1.0) * core * (0.75 + energy * 0.35);
-      float borderAlpha = clamp((bloom * (0.55 + energy * 0.45) + core * 0.9) * arcMask, 0.0, 1.0);
+      vec3 neonCol = neonAccent * (1.25 + core * 0.55) + vec3(0.18, 0.08, 0.04) * core;
+      float borderAlpha = clamp((halo * 0.85 + core * 1.0) * arcMask, 0.0, 1.0);
 
       if (u_fullscreen > 0.5) {
-        finalCol = finalCol + borderCol * borderAlpha;
+        finalCol = mix(finalCol, neonCol, borderAlpha);
         gl_FragColor = vec4(finalCol, 1.0);
       } else {
-        gl_FragColor = vec4(borderCol * borderAlpha, borderAlpha);
+        gl_FragColor = vec4(neonCol * borderAlpha, borderAlpha);
       }
     }
   `;
@@ -1226,6 +1355,21 @@ function animationTick(now) {
   animateOrbitRing(dt, audioBass, audioVoice);
   renderWarpStreaks(dt, audioBass, audioVoice);
   updateGalaxyCamera(dt, t);
+
+  if (isFullscreen && currentFsMode === 'chat') {
+    const jx = Math.sin(t * 28.0) * audioBass * 3.2 + Math.sin(t * 1.4) * 3.5;
+    const jy = Math.cos(t * 24.0) * audioVoice * 2.8 + Math.cos(t * 1.1) * 3.0;
+    const tjx = (Math.sin(t * 48.0) * 1.4 + Math.cos(t * 37.0) * 0.8) * (0.25 + audioVoice * 0.95);
+    const tjy = (Math.cos(t * 43.0) * 1.1) * (0.2 + audioBass * 0.9);
+    const ringAlpha = Math.max(0.25, Math.min(1.0, 0.55 + Math.sin(t * 34.0) * (0.2 + audioBass * 0.35)));
+    document.documentElement.style.setProperty('--bass', audioBass.toFixed(3));
+    document.documentElement.style.setProperty('--voice', audioVoice.toFixed(3));
+    document.documentElement.style.setProperty('--chat-jx', `${jx.toFixed(2)}px`);
+    document.documentElement.style.setProperty('--chat-jy', `${jy.toFixed(2)}px`);
+    document.documentElement.style.setProperty('--text-jx', `${tjx.toFixed(2)}px`);
+    document.documentElement.style.setProperty('--text-jy', `${tjy.toFixed(2)}px`);
+    document.documentElement.style.setProperty('--ring-alpha', ringAlpha.toFixed(2));
+  }
 
   if (syncPlaying && !demoMode) {
     const livePos = lastSyncPosMs + (performance.now() - lastSyncWallTime);
@@ -1341,6 +1485,7 @@ window.spindleAPI.onFullscreenChange((flag) => {
     clearConstellation();
     clearOrbitStage();
     clearKineticStage();
+    clearChatStage();
   }
 });
 

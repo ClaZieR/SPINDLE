@@ -1,7 +1,7 @@
 {
   "name": "spindle",
   "productName": "Spindle",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Chamith Lakshan",
   "description": "Glassmorphic desktop vinyl & spatial lyric visualizer powered by Windows GSMTC, LyricsPlus, and LRCLIB",
   "main": "main.js",
